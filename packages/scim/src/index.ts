@@ -49,7 +49,11 @@ import {
 } from "./projection";
 import { createSCIMError } from "./scim-error";
 import { SCIM_MEDIA_TYPE } from "./scim-metadata";
-import { assertNativeSCIMTransactions } from "./transaction";
+import {
+	assertNativeSCIMTransactions,
+	assertSCIMGroupLockStrategySupported,
+	resolveSCIMGroupLockStrategy,
+} from "./transaction";
 import { canonicalizeSCIMUserPatchValue } from "./user-patch";
 import {
 	createSCIMUser,
@@ -264,6 +268,9 @@ function createSCIMPlugin(options: SCIMOptions) {
 			})),
 		}),
 	);
+	const groupLockStrategy = resolveSCIMGroupLockStrategy(
+		options.groups?.lockStrategy,
+	);
 	const connectionMiddleware = createSCIMConnectionMiddleware(options);
 	const identity = createSCIMIdentityCoordinator(options);
 	const projection = createSCIMProjectionCoordinator(options);
@@ -280,6 +287,7 @@ function createSCIMPlugin(options: SCIMOptions) {
 		version: PACKAGE_VERSION,
 		init(ctx) {
 			assertNativeSCIMTransactions(ctx.adapter);
+			assertSCIMGroupLockStrategySupported(ctx.adapter, groupLockStrategy);
 			validateMappedUserFields(
 				userSchemaContext,
 				ctx.options.user?.additionalFields,
@@ -420,11 +428,23 @@ function createSCIMPlugin(options: SCIMOptions) {
 				projection,
 			),
 			createSCIMGroup: createSCIMGroup(connectionMiddleware, projection),
-			deleteSCIMGroup: deleteSCIMGroup(connectionMiddleware, projection),
+			deleteSCIMGroup: deleteSCIMGroup(
+				connectionMiddleware,
+				projection,
+				groupLockStrategy,
+			),
 			getSCIMGroup: getSCIMGroup(connectionMiddleware),
 			listSCIMGroups: listSCIMGroups(connectionMiddleware),
-			patchSCIMGroup: patchSCIMGroup(connectionMiddleware, projection),
-			replaceSCIMGroup: replaceSCIMGroup(connectionMiddleware, projection),
+			patchSCIMGroup: patchSCIMGroup(
+				connectionMiddleware,
+				projection,
+				groupLockStrategy,
+			),
+			replaceSCIMGroup: replaceSCIMGroup(
+				connectionMiddleware,
+				projection,
+				groupLockStrategy,
+			),
 			createSCIMUser: createSCIMUser(
 				connectionMiddleware,
 				identity,
@@ -435,6 +455,7 @@ function createSCIMPlugin(options: SCIMOptions) {
 				connectionMiddleware,
 				identity,
 				projection,
+				groupLockStrategy,
 			),
 			getSCIMUser: getSCIMUser(connectionMiddleware, userSchemaContext),
 			listSCIMUsers: listSCIMUsers(connectionMiddleware, userSchemaContext),
@@ -946,6 +967,8 @@ export type {
 	SCIMEmail,
 	SCIMEnterpriseUser,
 	SCIMGroupAuthorizationSource,
+	SCIMGroupLockStrategy,
+	SCIMGroupOptions,
 	SCIMIdentity,
 	SCIMIdentityResolution,
 	SCIMIdentityResolutionContext,

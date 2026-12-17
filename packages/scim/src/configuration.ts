@@ -454,6 +454,25 @@ export interface SCIMUserSchemaExtension {
 	attributes: readonly SCIMUserSchemaExtensionAttribute[];
 }
 
+/**
+ * How a Group mutation locks the Group row.
+ *
+ * - `"revision"`: update the row only if its revision is still the one read before. A
+ *   concurrent mutation makes the request retry, and after 3 misses it answers 409. Works on
+ *   every adapter.
+ * - `"row"`: update the row unconditionally. The database row lock makes concurrent mutations
+ *   of one Group wait for each other instead of failing. Requires a database whose UPDATE holds
+ *   a row lock until commit and whose later reads in the transaction see newly committed rows,
+ *   such as PostgreSQL at its default READ COMMITTED isolation.
+ */
+export type SCIMGroupLockStrategy = "revision" | "row";
+
+/** Group provisioning behavior. */
+export interface SCIMGroupOptions {
+	/** How a Group mutation locks the Group row. Defaults to `"revision"`. */
+	lockStrategy?: SCIMGroupLockStrategy;
+}
+
 /** Configuration for the SCIM plugin. */
 export interface SCIMOptions {
 	/**
@@ -478,4 +497,6 @@ export interface SCIMOptions {
 	 * to a `user.additionalFields` key so it is queryable outside SCIM.
 	 */
 	userSchemaExtensions?: readonly SCIMUserSchemaExtension[];
+	/** Group provisioning behavior. */
+	groups?: SCIMGroupOptions;
 }

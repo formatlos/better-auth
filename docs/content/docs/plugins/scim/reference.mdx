@@ -17,6 +17,7 @@ This reference describes the SCIM operations and configuration supported by `@be
 | `identity`           | `SCIMIdentity`                     | Optional. Links existing users and applies global lifecycle state.                                                                                  |
 | `projection`         | `SCIMProjection`                   | Optional. Maps Groups to roles and applies application access state.                                                                                |
 | `compatibility`      | `SCIMCompatibilityOptions`         | Optional. Enables narrow, provider-specific HTTP ingress shapes.                                                                                    |
+| `groups`             | `SCIMGroupOptions`                 | Optional. Sets how Group mutations lock the Group. See [Concurrent Group writes](#concurrent-group-writes).                                         |
 
 ### Connection options
 
@@ -352,6 +353,26 @@ Rules and behavior:
 `displayName` is required and unique case-insensitively within the connection. `externalId` is optional and unique exactly as supplied.
 
 Each `members[].value` must contain a SCIM User ID from the same connection. Members may be direct Users only. When `type` is present, it must equal `User` case-insensitively. Duplicate references are collapsed, and a Group may contain up to 1,000 unique members.
+
+### Concurrent Group writes
+
+Every Group mutation locks the Group row first. `groups.lockStrategy` sets how:
+
+| Value                  | Behavior                                                                                                                                                                                        |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"revision"` (default) | Updates the Group only if its revision did not change since the request read it. A concurrent mutation makes the request retry; after three misses it fails with `409`. Works on every adapter. |
+| `"row"`                | Updates the Group without the revision condition. Concurrent mutations of one Group wait for the database row lock and run one after another instead of failing.                                |
+
+Some providers, such as Microsoft Entra ID, send one membership per Group `PATCH` and several at once, and do not resend a request that failed with `409`. Under `"revision"` those memberships can be lost.
+
+`"row"` requires a database whose `UPDATE` holds a row lock until commit and whose later reads in the same transaction see newly committed rows, such as PostgreSQL at its default `READ COMMITTED` isolation. The plugin refuses `"row"` on the memory and MongoDB adapters. Do not use it on MySQL at its default `REPEATABLE READ` isolation, where later reads in a transaction see a snapshot.
+
+```ts title="auth.ts"
+scim({
+  connections: [...],
+  groups: { lockStrategy: "row" },
+})
+```
 
 ## Discovery
 

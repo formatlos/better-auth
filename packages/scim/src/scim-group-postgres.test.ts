@@ -4,6 +4,7 @@ import { getMigrations } from "better-auth/db/migration";
 import { PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { SCIMGroupLockStrategy } from ".";
 import { scim } from ".";
 import { SCIM_MAX_GROUP_MEMBERS } from "./group-schemas";
 
@@ -15,7 +16,10 @@ const GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
 const PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 const headers = { authorization: "Bearer postgres-scim-token" };
 
-async function createPostgresAuth(schema: string) {
+async function createPostgresAuth(
+	schema: string,
+	lockStrategy?: SCIMGroupLockStrategy,
+) {
 	const admin = new Pool({ connectionString: CONNECTION_STRING });
 	await admin.query(`CREATE SCHEMA "${schema}"`);
 	await admin.end();
@@ -46,6 +50,7 @@ async function createPostgresAuth(schema: string) {
 						],
 					},
 				],
+				...(lockStrategy ? { groups: { lockStrategy } } : {}),
 			}),
 		],
 	});
@@ -136,7 +141,7 @@ describe("SCIM Group writes on PostgreSQL", () => {
 
 	// Microsoft Entra ID's initial provisioning sends one member per PATCH, several at once.
 	it("stores every member when parallel PATCHes each add one member to the same Group", async () => {
-		const instance = await createPostgresAuth(schema!);
+		const instance = await createPostgresAuth(schema!, "row");
 		pool = instance.pool;
 		const userIds = await createUsers(instance.auth, 24, "parallel");
 		const group = await instance.auth.api.createSCIMGroup({
@@ -154,8 +159,32 @@ describe("SCIM Group writes on PostgreSQL", () => {
 		expect(await countMembers(instance.pool, group.id)).toBe(userIds.length);
 	}, 60_000);
 
-	it("keeps the member limit when two additions race for the last place", async () => {
+	it("answers 409 to some parallel PATCHes with the default revision lock strategy", async () => {
 		const instance = await createPostgresAuth(schema!);
+		pool = instance.pool;
+		const userIds = await createUsers(instance.auth, 24, "revision");
+		const group = await instance.auth.api.createSCIMGroup({
+			body: { schemas: [GROUP_SCHEMA], displayName: "revision" },
+			headers,
+		});
+
+		const outcomes = await Promise.allSettled(
+			userIds.map((userId) => addMember(instance.auth, group.id, userId)),
+		);
+
+		const conflicts = outcomes.filter(
+			(outcome) =>
+				outcome.status === "rejected" &&
+				(outcome.reason as { statusCode?: number }).statusCode === 409,
+		);
+		expect(conflicts.length).toBeGreaterThan(0);
+		expect(await countMembers(instance.pool, group.id)).toBe(
+			userIds.length - conflicts.length,
+		);
+	}, 60_000);
+
+	it("keeps the member limit when two additions race for the last place", async () => {
+		const instance = await createPostgresAuth(schema!, "row");
 		pool = instance.pool;
 		const existing = await createUsers(
 			instance.auth,

@@ -19,7 +19,7 @@ import {
 	scimAttributeProjectionQuerySchema,
 	scimCollectionQuerySchema,
 } from "./collection-query";
-import type { SCIMConnection } from "./configuration";
+import type { SCIMConnection, SCIMGroupLockStrategy } from "./configuration";
 import type { SCIMConnectionMiddleware } from "./connection-authentication";
 import { fenceActiveSCIMConnection } from "./connection-state";
 import {
@@ -1371,6 +1371,7 @@ export function deleteSCIMUser(
 	authMiddleware: SCIMConnectionMiddleware,
 	identity: SCIMIdentityCoordinator,
 	projection: SCIMProjectionCoordinator,
+	groupLockStrategy: SCIMGroupLockStrategy,
 ) {
 	return createAuthEndpoint(
 		"/scim/v2/Users/:userId",
@@ -1433,6 +1434,7 @@ export function deleteSCIMUser(
 					trx,
 					ctx.context.scimConnection,
 					memberships.map((membership) => membership.groupId),
+					groupLockStrategy,
 				);
 				const now = new Date();
 				let subject = await identity.acquireSubjectRevision(

@@ -18,7 +18,7 @@ import {
 	scimAttributeProjectionQuerySchema,
 	scimCollectionQuerySchema,
 } from "./collection-query";
-import type { SCIMConnection } from "./configuration";
+import type { SCIMConnection, SCIMGroupLockStrategy } from "./configuration";
 import type { SCIMConnectionMiddleware } from "./connection-authentication";
 import { fenceActiveSCIMConnection } from "./connection-state";
 import {
@@ -1178,6 +1178,7 @@ export function listSCIMGroups(authMiddleware: SCIMConnectionMiddleware) {
 export function replaceSCIMGroup(
 	authMiddleware: SCIMConnectionMiddleware,
 	projection: SCIMProjectionCoordinator,
+	lockStrategy: SCIMGroupLockStrategy,
 ) {
 	return createAuthEndpoint(
 		"/scim/v2/Groups/:groupId",
@@ -1254,6 +1255,8 @@ export function replaceSCIMGroup(
 							trx,
 							connection,
 							group.id,
+							"not-found",
+							lockStrategy,
 						);
 						const updatedAt = new Date();
 						await assertDisplayNameAvailable(
@@ -1365,6 +1368,7 @@ export function replaceSCIMGroup(
 export function patchSCIMGroup(
 	authMiddleware: SCIMConnectionMiddleware,
 	projection: SCIMProjectionCoordinator,
+	lockStrategy: SCIMGroupLockStrategy,
 ) {
 	return createAuthEndpoint(
 		"/scim/v2/Groups/:groupId",
@@ -1420,6 +1424,8 @@ export function patchSCIMGroup(
 							trx,
 							connection,
 							group.id,
+							"not-found",
+							lockStrategy,
 						);
 						const updatedAt = new Date();
 						let affectedSCIMUserIds: Set<string>;
@@ -1597,6 +1603,7 @@ export function patchSCIMGroup(
 export function deleteSCIMGroup(
 	authMiddleware: SCIMConnectionMiddleware,
 	projection: SCIMProjectionCoordinator,
+	lockStrategy: SCIMGroupLockStrategy,
 ) {
 	return createAuthEndpoint(
 		"/scim/v2/Groups/:groupId",
@@ -1636,6 +1643,8 @@ export function deleteSCIMGroup(
 					trx,
 					connection,
 					group.id,
+					"not-found",
+					lockStrategy,
 				);
 				const memberships = await trx.findMany<SCIMGroupMember>({
 					model: "scimGroupMember",
