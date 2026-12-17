@@ -58,6 +58,9 @@ function createDeferred() {
 	return { promise, resolve };
 }
 
+// Emulates PostgreSQL at READ COMMITTED: an UPDATE of a scimGroup row waits for the transaction
+// holding it, then evaluates its WHERE clause against the committed row, and the member count after
+// the lock reads committed rows rather than the transaction's start snapshot.
 function createCardinalityRaceAdapter(
 	data: MemoryDB & { scimGroup: GroupRow[] },
 ) {
@@ -86,11 +89,7 @@ function createCardinalityRaceAdapter(
 							}
 							const groupId = findWhereValue(input.where, "id");
 							const expectedRevision = findWhereValue(input.where, "revision");
-							if (
-								typeof groupId !== "string" ||
-								typeof expectedRevision !== "number" ||
-								heldGroupIds.has(groupId)
-							) {
+							if (typeof groupId !== "string" || heldGroupIds.has(groupId)) {
 								return transaction.incrementOne<Row>(input);
 							}
 
@@ -114,7 +113,11 @@ function createCardinalityRaceAdapter(
 							const liveGroup = data.scimGroup.find(
 								(group) => group.id === groupId,
 							);
-							if (!liveGroup || liveGroup.revision !== expectedRevision) {
+							if (
+								!liveGroup ||
+								(typeof expectedRevision === "number" &&
+									liveGroup.revision !== expectedRevision)
+							) {
 								return null;
 							}
 							return transaction.incrementOne<Row>(input);
@@ -129,6 +132,7 @@ function createCardinalityRaceAdapter(
 									cardinalityReadsMayContinue.resolve();
 								}
 								await cardinalityReadsMayContinue.promise;
+								return adapter.count(input);
 							}
 							return transaction.count(input);
 						};

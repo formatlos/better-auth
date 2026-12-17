@@ -92,12 +92,15 @@ export async function acquireSCIMGroupMutationLock(
 			detail: "SCIM Group not found",
 		});
 	}
+	// No revision guard: on a row-locking database the UPDATE waits for a concurrent mutation of
+	// the Group and then increments, so mutations of one Group run one after another. With the
+	// guard, parallel single-member PATCHes (Microsoft Entra ID) missed, used up the retries and
+	// answered 409. Every caller reads the Group state it acts on after this lock.
 	const lockedGroup = await database.incrementOne<SCIMGroup>({
 		model: "scimGroup",
 		where: [
 			{ field: "id", value: group.id },
 			{ field: "connectionId", value: connection.id },
-			{ field: "revision", value: group.revision },
 		],
 		increment: { revision: 1 },
 	});

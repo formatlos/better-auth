@@ -107,6 +107,77 @@ function createSubjectLockingMemoryAdapter(
 	};
 }
 
+// Emulates a database row lock on scimGroup: an UPDATE waits until the transaction holding the
+// row ends, then evaluates its WHERE clause against the committed row, as PostgreSQL does.
+function createGroupLockingMemoryAdapter(
+	data: MemoryDB & { scimGroup: { id: string; revision: number }[] },
+) {
+	const groupLockTails = new Map<string, Promise<void>>();
+
+	return (options: BetterAuthOptions): DBAdapter => {
+		const adapter = memoryAdapter(data)(options);
+		return {
+			...adapter,
+			transaction: async <Result>(
+				callback: (transaction: DBTransactionAdapter) => Promise<Result>,
+			) => {
+				const releases: Array<() => void> = [];
+				const heldGroupIds = new Set<string>();
+				try {
+					return await adapter.transaction(async (transaction) => {
+						const incrementOne: DBTransactionAdapter["incrementOne"] = async <
+							Row,
+						>(
+							input: IncrementOneInput,
+						) => {
+							const groupId = findWhereValue(input.where, "id");
+							if (
+								input.model !== "scimGroup" ||
+								typeof groupId !== "string" ||
+								heldGroupIds.has(groupId)
+							) {
+								return transaction.incrementOne<Row>(input);
+							}
+
+							const previousTail = groupLockTails.get(groupId);
+							let release!: () => void;
+							const currentTail = new Promise<void>((resolve) => {
+								release = resolve;
+							});
+							groupLockTails.set(groupId, currentTail);
+							await previousTail;
+							heldGroupIds.add(groupId);
+							releases.push(() => {
+								release();
+								if (groupLockTails.get(groupId) === currentTail) {
+									groupLockTails.delete(groupId);
+								}
+							});
+
+							const expectedRevision = findWhereValue(input.where, "revision");
+							const liveGroup = data.scimGroup.find(
+								(group) => group.id === groupId,
+							);
+							if (!liveGroup) return null;
+							if (
+								typeof expectedRevision === "number" &&
+								liveGroup.revision !== expectedRevision
+							) {
+								return null;
+							}
+							return transaction.incrementOne<Row>(input);
+						};
+
+						return callback({ ...transaction, incrementOne });
+					});
+				} finally {
+					for (const release of releases.reverse()) release();
+				}
+			},
+		};
+	};
+}
+
 function createMutationOrderMemoryAdapter(
 	data: MemoryDB & { scimSubject: SCIMSubject[] },
 	operations: string[],
@@ -281,6 +352,92 @@ describe("SCIM incremental Group PATCH", () => {
 			data.scimGroup.find((candidate) => candidate.id === group.id)?.updatedAt,
 		).toEqual(updatedAtAfterChange);
 		expect(reconciledUserIds).toEqual([]);
+	});
+
+	it("stores every member when parallel PATCHes each add one member to the same Group", async () => {
+		const data = {
+			user: [] as User[],
+			session: [] as { id: string }[],
+			verification: [] as { id: string }[],
+			account: [] as { id: string }[],
+			scimConnectionBinding: [] as { id: string }[],
+			scimIdentityTombstone: [] as { id: string }[],
+			scimSubject: [] as SCIMSubject[],
+			scimUser: [] as SCIMUser[],
+			scimGroup: [] as { id: string; revision: number }[],
+			scimGroupMember: [] as SCIMGroupMember[],
+			scimProjectionGrant: [] as { id: string }[],
+		};
+		const auth = betterAuth({
+			baseURL: BASE_URL,
+			database: createGroupLockingMemoryAdapter(data),
+			plugins: [
+				scim({
+					connections: [
+						{
+							id: "workforce",
+							credentials: [
+								{
+									type: "bearer",
+									id: "test-scim-token",
+									token: "test-scim-token",
+								},
+							],
+						},
+					],
+				}),
+			],
+		});
+		const headers = { authorization: "Bearer test-scim-token" };
+		const users = [];
+		for (let index = 0; index < 12; index++) {
+			users.push(
+				await auth.api.createSCIMUser({
+					body: {
+						schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"],
+						userName: `parallel-${index}@example.com`,
+					},
+					headers,
+				}),
+			);
+		}
+		const group = await auth.api.createSCIMGroup({
+			body: {
+				schemas: ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+				displayName: "parallel",
+			},
+			headers,
+		});
+
+		// Microsoft Entra ID's initial provisioning sends one member per PATCH, several at once.
+		const outcomes = await Promise.allSettled(
+			users.map((user) =>
+				auth.api.patchSCIMGroup({
+					params: { groupId: group.id },
+					body: {
+						schemas: [PATCH_OP_SCHEMA],
+						Operations: [
+							{
+								op: "add" as const,
+								path: "members",
+								value: [{ value: user.id }],
+							},
+						],
+					},
+					headers,
+				}),
+			),
+		);
+
+		expect(outcomes.filter((outcome) => outcome.status === "rejected")).toEqual(
+			[],
+		);
+		expect(
+			data.scimGroupMember
+				.filter((member) => member.groupId === group.id)
+				.map((member) => member.scimUserId)
+				.sort(),
+		).toEqual(users.map((user) => user.id).sort());
 	});
 
 	it("serializes complete role projection for concurrent Group membership changes", async () => {
