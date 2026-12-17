@@ -4,7 +4,7 @@ import {
 } from "@better-auth/core/context";
 import type { DBAdapter, DBTransactionAdapter } from "better-auth";
 import { BetterAuthError } from "better-auth";
-import type { SCIMConnection } from "./configuration";
+import type { SCIMConnection, SCIMGroupLockStrategy } from "./configuration";
 import { isSCIMIdentityMutationConflict } from "./identity";
 import type { SCIMGroup } from "./persistence";
 import { isSCIMProjectionSubjectConflict } from "./projection";
@@ -84,6 +84,7 @@ export async function acquireSCIMGroupMutationLock(
 	connection: SCIMConnection,
 	groupId: string,
 	missingGroup: "not-found" | "conflict" = "not-found",
+	lockStrategy: SCIMGroupLockStrategy = "revision",
 ): Promise<SCIMGroup> {
 	const group = await findSCIMGroup(database, connection, groupId);
 	if (!group) {
@@ -92,12 +93,17 @@ export async function acquireSCIMGroupMutationLock(
 			detail: "SCIM Group not found",
 		});
 	}
+	// "row": no revision condition, so on a row-locking database the UPDATE waits for a
+	// concurrent mutation and then succeeds. Every caller reads the Group state it acts on
+	// after this lock, so it never acts on a state older than the lock.
 	const lockedGroup = await database.incrementOne<SCIMGroup>({
 		model: "scimGroup",
 		where: [
 			{ field: "id", value: group.id },
 			{ field: "connectionId", value: connection.id },
-			{ field: "revision", value: group.revision },
+			...(lockStrategy === "revision"
+				? [{ field: "revision", value: group.revision }]
+				: []),
 		],
 		increment: { revision: 1 },
 	});
@@ -109,6 +115,7 @@ export async function acquireSCIMGroupMutationLocks(
 	database: DBTransactionAdapter,
 	connection: SCIMConnection,
 	groupIds: readonly string[],
+	lockStrategy: SCIMGroupLockStrategy = "revision",
 ): Promise<SCIMGroup[]> {
 	const groups: SCIMGroup[] = [];
 	for (const groupId of [...new Set(groupIds)].sort()) {
@@ -118,6 +125,7 @@ export async function acquireSCIMGroupMutationLocks(
 				connection,
 				groupId,
 				"conflict",
+				lockStrategy,
 			),
 		);
 	}
